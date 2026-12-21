@@ -81,12 +81,18 @@ export async function searchPlaces(q) {
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=fr&q=${encodeURIComponent(q)}`;
   const r = await fetch(url);
   const j = await r.json();
+  const seen = new Set();
   return j.map(p => ({
     name: p.name || p.display_name.split(',')[0],
     detail: p.display_name,
     lng: +p.lon,
     lat: +p.lat,
-  }));
+  })).filter(r => {
+    const k = `${r.name}|${r.detail.split(',').slice(-2).join(',')}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 export async function reverseName(lng, lat) {

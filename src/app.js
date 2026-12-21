@@ -1,5 +1,7 @@
 import { haversine, bearing, greatCircle, unwrap, roadRoute, searchPlaces, reverseName, parseGPX } from './geo.js';
 import { AudioEngine, PRESET_LIST } from './audio.js';
+import { loadCountries, countriesData, countryAt, flagImage, flagSync } from './countries.js';
+import { makeSprites, HEADINGS } from './models3d.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -36,7 +38,7 @@ const DEFAULTS = () => ({
   set: {
     ratio: '9:16', duration: 30, size: 1.3, zoom: 6, camera: 'cinematic', style: 'sat', globe: false,
     color: '#ffcc00', width: 5, dashed: false, labels: true, unit: 'km', roads: true, defVeh: 'plane',
-    music: 'voyage', volume: 0.7, res: '720', preload: true,
+    music: 'voyage', volume: 0.7, res: '720', preload: true, highlight: true, model3d: true,
   },
 });
 let S = DEFAULTS();
@@ -55,6 +57,10 @@ function demo() {
 let map, P = null, TL = [], T = 0, playing = false, recording = false, lastNow = 0, mapReady = false;
 let buildToken = 0, lastReached = -2, fitCache = {}, addMode = false;
 const audio = new AudioEngine();
+const sprites = new Map();      // id véhicule -> ImageData[] (caps)
+const spriteFail = new Set();
+const photoImgs = new Map();    // id étape -> HTMLImageElement
+let photoTarget = null, hiddenDuringRec = false;
 
 /* ------------------------------------------------------------------ carte */
 function styleSpec() {
@@ -92,7 +98,12 @@ function setupLayers() {
       if (!map.hasImage(name)) map.addImage(name, emojiImage(v.emoji, f));
     }
   }
+  for (const [id, arr] of sprites) arr.forEach((img, k) => { const n = `${id}#${k}`; if (!map.hasImage(n)) map.addImage(n, img); });
   const empty = { type: 'FeatureCollection', features: [] };
+  map.addSource('countries', { type: 'geojson', data: countriesData() || empty });
+  const none = ['in', ['get', 'iso'], ['literal', []]];
+  map.addLayer({ id: 'country-fill', type: 'fill', source: 'countries', filter: none, paint: { 'fill-color': S.set.color, 'fill-opacity': 0.22 } });
+  map.addLayer({ id: 'country-line', type: 'line', source: 'countries', filter: none, paint: { 'line-color': '#ffffff', 'line-width': 2.2, 'line-opacity': 0.9 } });
   for (const id of ['route-full', 'route-trail', 'stops', 'vehicle']) map.addSource(id, { type: 'geojson', data: empty });
   map.addLayer({ id: 'route-full', type: 'line', source: 'route-full', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-opacity': 0.35, 'line-width': 2.5, 'line-dasharray': [1.5, 2] } });
   map.addLayer({ id: 'route-trail-glow', type: 'line', source: 'route-trail', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': S.set.color, 'line-opacity': 0.3, 'line-width': S.set.width * 2.6, 'line-blur': 6 } });
@@ -104,8 +115,12 @@ function setupLayers() {
     paint: { 'text-color': '#ffffff', 'text-halo-color': 'rgba(0,0,0,.85)', 'text-halo-width': 2 },
   });
   map.addLayer({
+    id: 'stop-flag', type: 'symbol', source: 'stops', filter: ['==', ['get', 'shown'], 1],
+    layout: { 'icon-image': ['get', 'flag'], 'icon-size': 0.4, 'icon-offset': [0, -62], 'icon-allow-overlap': true, 'icon-ignore-placement': true },
+  });
+  map.addLayer({
     id: 'vehicle', type: 'symbol', source: 'vehicle',
-    layout: { 'icon-image': ['get', 'img'], 'icon-size': 0.5 * S.set.size, 'icon-rotate': ['get', 'rot'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true },
+    layout: { 'icon-image': ['get', 'img'], 'icon-size': ['*', ['get', 'sz'], S.set.size], 'icon-rotate': ['get', 'rot'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true },
   });
   mapReady = true;
   refreshSources();
@@ -120,8 +135,13 @@ function initMap() {
   });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  map.once('load', () => {
+    const at = document.querySelector('.maplibregl-ctrl-attrib');
+    if (at) { at.classList.remove('maplibregl-compact-show'); at.removeAttribute('open'); }
+  });
   map.on('style.load', () => { mapReady = false; setupLayers(); });
   map.on('render', composite);
+  map.on('styleimagemissing', () => {});
   map.on('click', async e => {
     if (!addMode) return;
     const name = await reverseName(e.lngLat.lng, e.lngLat.lat);
@@ -138,6 +158,7 @@ function scheduleBuild() { clearTimeout(buildTimer); buildTimer = setTimeout(bui
 async function buildPath() {
   const token = ++buildToken;
   const st = S.stops;
+  annotate();
   if (st.length < 2) { P = null; TL = []; refreshSources(); renderStops(); applyTime(T); return; }
   const legs = [];
   let roadFail = false;
@@ -163,11 +184,49 @@ async function buildPath() {
   const cum = new Float64Array(coords.length);
   for (let k = 1; k < coords.length; k++) cum[k] = cum[k - 1] + haversine(coords[k - 1], coords[k]);
   P = { coords, cum, stopIdx, stopDist: stopIdx.map(i => cum[i]), total: cum[cum.length - 1] };
+  computeRuns();
   fitCache = {};
   buildTimeline();
   refreshSources();
   renderStops();
   applyTime(T);
+  ensureSprites();
+}
+
+/** Pays réellement traversés : suite de segments {iso, name, d0, d1} le long du trajet. */
+function computeRuns() {
+  if (!P) return;
+  P.runs = [];
+  if (!countriesData()) return;
+  const step = clamp(P.total / 6000, 1, 10);
+  P.step = step;
+  let cur = null;
+  for (let d = 0; d <= P.total + 1e-6; d += step) {
+    const [lng, lat] = posAt(d);
+    const c = countryAt(lng, lat, false);
+    const iso = c ? c.iso : '';
+    if (cur && cur.iso === iso) cur.d1 = d;
+    else { cur = { iso, name: c ? c.name : '', d0: d, d1: d }; if (iso) P.runs.push(cur); }
+  }
+  P.runs.forEach(r => ensureFlag(r.iso));
+}
+
+let hlKey = null;
+function updateHighlight(d, reached) {
+  if (!mapReady || !map.getLayer('country-fill')) return;
+  const runs = (P && P.runs) || [];
+  const n = d === null ? runs.length : runs.filter(r => r.d0 <= d).length;
+  const key = `${S.set.highlight}|${n}|${reached}|${runs.length}|${S.stops.length}`;
+  if (key === hlKey) return;
+  hlKey = key;
+  const set = new Set();
+  if (S.set.highlight) {
+    runs.slice(0, n).forEach(r => set.add(r.iso));
+    S.stops.forEach((st, i) => { if (st.iso && (reached === null || i <= reached)) set.add(st.iso); });
+  }
+  const f = ['in', ['get', 'iso'], ['literal', [...set]]];
+  map.setFilter('country-fill', f);
+  map.setFilter('country-line', f);
 }
 
 function shownStops() {
@@ -179,8 +238,10 @@ function buildTimeline() {
   if (!P) return;
   const sh = shownStops();
   const D = S.set.duration;
-  const pause = Math.min(1.1, D * 0.04);
-  const moveTotal = Math.max(D * 0.5, D - pause * sh.length);
+  const base = Math.min(1.1, D * 0.04);
+  const photoPause = Math.min(3.2, Math.max(base, D * 0.09));
+  const pauseOf = si => (S.stops[si].photo ? photoPause : base);
+  const moveTotal = Math.max(D * 0.5, D - sh.reduce((a, si) => a + pauseOf(si), 0));
   const hops = [];
   for (let k = 0; k < sh.length - 1; k++) {
     const d0 = P.stopDist[sh[k]], d1 = P.stopDist[sh[k + 1]];
@@ -189,8 +250,8 @@ function buildTimeline() {
   const wsum = hops.reduce((s, h) => s + h.w, 0);
   let t = 0;
   sh.forEach((si, k) => {
-    TL.push({ kind: 'pause', stop: si, t0: t, t1: t + pause });
-    t += pause;
+    TL.push({ kind: 'pause', stop: si, t0: t, t1: t + pauseOf(si) });
+    t += pauseOf(si);
     if (k < hops.length) {
       const h = hops[k];
       const dur = (h.w / wsum) * moveTotal;
@@ -276,16 +337,19 @@ function applyTime(t) {
   while (legIdx < S.stops.length - 2 && P.stopDist[legIdx + 1] <= d) legIdx++;
   const v = VEH[S.stops[legIdx].veh] || VEH.plane;
   const east = Math.sin((heading * Math.PI) / 180) > 0;
-  let img, rot = 0;
-  if (v.faces === 'ne') { img = `${v.id}-n`; rot = heading - 45; }
+  let img, rot = 0, sz = 0.5;
+  const arr = S_.model3d ? sprites.get(v.id) : null;
+  if (arr) { img = `${v.id}#${Math.round((heading / 360) * HEADINGS) % HEADINGS}`; sz = 0.45; }
+  else if (v.faces === 'ne') { img = `${v.id}-n`; rot = heading - 45; }
   else if (v.faces === 'left') img = `${v.id}-${east ? 'f' : 'n'}`;
   else img = `${v.id}-${east ? 'n' : 'f'}`;
-  map.getSource('vehicle').setData({ type: 'Feature', properties: { img, rot }, geometry: { type: 'Point', coordinates: pos } });
+  map.getSource('vehicle').setData({ type: 'Feature', properties: { img, rot, sz }, geometry: { type: 'Point', coordinates: pos } });
 
   // lieux visibles
   const progressive = recording || t > 0.01;
   const key = progressive ? reached : -1;
   if (key !== lastReached) { lastReached = key; updateStopsSource(progressive ? reached : null); }
+  updateHighlight(progressive ? d : null, progressive ? reached : null);
 
   // caméra
   const near = S_.zoom;
@@ -314,6 +378,30 @@ function applyTime(t) {
   ov.leg = e.kind === 'pause'
     ? (e.stop === S.stops.length - 1 ? `🏁 ${from}` : `📍 ${from}`)
     : `${from}  →  ${S.stops[e.b].name}`;
+  const here = e.kind === 'pause' ? S.stops[e.stop] : null;
+  const run = (P.runs || []).filter(r => r.d0 <= d + 1e-6 && d <= r.d1 + (P.step || 5)).pop();
+  ov.country = run ? { iso: run.iso, name: run.name } : here && here.country ? { iso: here.iso, name: here.country } : null;
+  const cEl = $('ovCountry');
+  cEl.hidden = !ov.country;
+  if (ov.country) {
+    cEl.querySelector('span').textContent = ov.country.name;
+    const im = cEl.querySelector('img');
+    const src = flagSync.get(ov.country.iso);
+    im.hidden = !src;
+    if (src && im.src !== src.src) im.src = src.src;
+  }
+  ov.photo = null;
+  const pc = $('ovPhoto');
+  if (here && here.photo) {
+    const p = (t - e.t0) / (e.t1 - e.t0);
+    const a = smooth(clamp(p * 5, 0, 1)) * smooth(clamp((1 - p) * 5, 0, 1));
+    ov.photo = { id: here.id, name: here.name, a };
+    pc.hidden = false;
+    const im = pc.querySelector('img');
+    if (im.dataset.id !== String(here.id)) { im.src = here.photo; im.dataset.id = here.id; pc.querySelector('span').textContent = here.name; }
+    pc.style.setProperty('--a', a);
+    pc.style.setProperty('--s', 0.85 + 0.15 * a);
+  } else pc.hidden = true;
   $('ovDist').textContent = `${ov.dist.toLocaleString('fr-FR')} ${S_.unit}`;
   $('ovLeg').textContent = ov.leg;
   $('ovTitle').textContent = S.title;
@@ -323,14 +411,15 @@ function refreshSources() {
   if (!mapReady) return;
   map.getSource('route-full').setData(P ? { type: 'Feature', geometry: { type: 'LineString', coordinates: P.coords } } : { type: 'FeatureCollection', features: [] });
   lastReached = -2;
+  hlKey = null;
   updateStopsSource(null);
   if (map.getLayer('route-trail')) {
-    for (const id of ['route-trail', 'route-trail-glow']) map.setPaintProperty(id, 'line-color', S.set.color);
+    for (const id of ['route-trail', 'route-trail-glow', 'country-fill']) map.setPaintProperty(id, id === 'country-fill' ? 'fill-color' : 'line-color', S.set.color);
     map.setPaintProperty('route-trail', 'line-width', S.set.width);
     map.setPaintProperty('route-trail-glow', 'line-width', S.set.width * 2.6);
     map.setPaintProperty('stop-dot', 'circle-stroke-color', S.set.color);
     map.setLayoutProperty('stop-label', 'visibility', S.set.labels ? 'visible' : 'none');
-    map.setLayoutProperty('vehicle', 'icon-size', 0.5 * S.set.size);
+    map.setLayoutProperty('vehicle', 'icon-size', ['*', ['get', 'sz'], S.set.size]);
     map.setPaintProperty('route-full', 'line-dasharray', S.set.dashed ? [1.5, 2] : [1, 0]);
   }
 }
@@ -342,11 +431,54 @@ function updateStopsSource(reached) {
     const hidden = s.via && i !== 0 && i !== S.stops.length - 1;
     return {
       type: 'Feature',
-      properties: { name: s.name, shown: !hidden && (reached === null || i <= reached) ? 1 : 0, end: i === 0 || i === S.stops.length - 1 ? 1 : 0 },
+      properties: { name: s.name, flag: s.iso && map.hasImage(`flag-${s.iso}`) ? `flag-${s.iso}` : '', shown: !hidden && (reached === null || i <= reached) ? 1 : 0, end: i === 0 || i === S.stops.length - 1 ? 1 : 0 },
       geometry: { type: 'Point', coordinates: ll },
     };
   });
   map.getSource('stops').setData({ type: 'FeatureCollection', features });
+}
+
+async function ensureFlag(iso) {
+  if (!iso || flagSync.has(iso)) return;
+  const img = await flagImage(iso);
+  if (!img) return;
+  flagSync.set(iso, img);
+  if (mapReady && !map.hasImage(`flag-${iso}`)) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    c.getContext('2d').drawImage(img, 0, 0, 64, 64);
+    map.addImage(`flag-${iso}`, c.getContext('2d').getImageData(0, 0, 64, 64));
+    lastReached = -2;
+    applyTime(T);
+  }
+}
+
+function annotate() {
+  S.stops.forEach(s => {
+    const c = countryAt(s.lng, s.lat);
+    s.iso = c ? c.iso : '';
+    s.country = c ? c.name : '';
+    if (s.photo && !photoImgs.has(s.id)) setPhotoImg(s);
+    ensureFlag(s.iso);
+  });
+}
+
+function setPhotoImg(s) {
+  const img = new Image();
+  img.src = s.photo;
+  photoImgs.set(s.id, img);
+}
+
+async function ensureSprites() {
+  for (const id of new Set(S.stops.map(s => s.veh))) {
+    if (sprites.has(id) || spriteFail.has(id)) continue;
+    try {
+      const arr = await makeSprites(id);
+      sprites.set(id, arr);
+      if (mapReady) arr.forEach((img, k) => { const n = `${id}#${k}`; if (!map.hasImage(n)) map.addImage(n, img); });
+    } catch (err) { spriteFail.add(id); console.warn('Modèle 3D indisponible, repli emoji', id, err); }
+  }
+  applyTime(T);
 }
 
 /* ------------------------------------------------------------------ lecture */
@@ -414,6 +546,7 @@ function composite() {
   g = recCtx.createLinearGradient(0, h * 0.78, 0, h);
   g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.65)');
   recCtx.fillStyle = g; recCtx.fillRect(0, h * 0.78, w, h * 0.22);
+  drawPhoto(w, h);
   recCtx.fillStyle = '#fff';
   recCtx.shadowColor = 'rgba(0,0,0,.8)'; recCtx.shadowBlur = w * 0.012;
   recCtx.textBaseline = 'alphabetic';
@@ -425,11 +558,49 @@ function composite() {
   recCtx.fillText(`${ov.dist.toLocaleString('fr-FR')} ${S.set.unit}`, w * 0.05, h - w * 0.06);
   recCtx.font = `600 ${w * 0.042}px system-ui, "Segoe UI", sans-serif`;
   recCtx.fillText(ov.leg, w * 0.05, h - w * 0.06 - w * 0.095, w * 0.9);
+  if (ov.country) {
+    const fy = h - w * 0.06 - w * 0.095 - w * 0.062;
+    const fi = flagSync.get(ov.country.iso);
+    let tx = w * 0.05;
+    if (fi) { recCtx.drawImage(fi, tx, fy - w * 0.042, w * 0.05, w * 0.05); tx += w * 0.065; }
+    recCtx.font = `700 ${w * 0.046}px system-ui, "Segoe UI", sans-serif`;
+    recCtx.fillText(ov.country.name, tx, fy, w * 0.8);
+  }
   recCtx.shadowBlur = 0;
   recCtx.font = `${Math.max(10, w * 0.016)}px system-ui, sans-serif`;
   recCtx.fillStyle = 'rgba(255,255,255,.75)';
   recCtx.textAlign = 'right';
   recCtx.fillText(STYLES[S.set.style].attr, w - w * 0.02, h - w * 0.015);
+}
+
+function drawPhoto(w, h) {
+  if (!ov.photo || ov.photo.a <= 0.01) return;
+  const img = photoImgs.get(ov.photo.id);
+  if (!img || !img.complete || !img.naturalWidth) return;
+  const cw = w * 0.62, pad = w * 0.03, ph = cw - pad * 2, ch = pad + ph + w * 0.09;
+  const x = recCtx;
+  x.save();
+  x.globalAlpha = ov.photo.a;
+  x.translate(w / 2, h * 0.45);
+  x.rotate((-3 * Math.PI) / 180);
+  const sc = 0.85 + 0.15 * ov.photo.a;
+  x.scale(sc, sc);
+  x.shadowColor = 'rgba(0,0,0,.5)'; x.shadowBlur = w * 0.04; x.shadowOffsetY = w * 0.015;
+  x.fillStyle = '#fff';
+  x.beginPath(); x.roundRect(-cw / 2, -ch / 2, cw, ch, w * 0.02); x.fill();
+  x.shadowColor = 'transparent';
+  const s = Math.max(ph / img.naturalWidth, ph / img.naturalHeight);
+  x.beginPath(); x.rect(-cw / 2 + pad, -ch / 2 + pad, ph, ph); x.clip();
+  x.drawImage(img, -cw / 2 + pad + (ph - img.naturalWidth * s) / 2, -ch / 2 + pad + (ph - img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s);
+  x.restore();
+  x.save();
+  x.globalAlpha = ov.photo.a;
+  x.translate(w / 2, h * 0.45);
+  x.rotate((-3 * Math.PI) / 180);
+  x.scale(sc, sc);
+  x.fillStyle = '#222'; x.textAlign = 'center'; x.font = `700 ${w * 0.045}px system-ui, "Segoe UI", sans-serif`;
+  x.fillText(ov.photo.name, 0, ch / 2 - w * 0.03, cw * 0.9);
+  x.restore();
 }
 
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
@@ -444,15 +615,17 @@ function pickMime() {
   return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
 }
 
-async function exportVideo() {
-  if (!P) { toast('Ajoute au moins 2 étapes.'); return; }
-  if (!window.MediaRecorder) { toast("Ton navigateur ne supporte pas l'enregistrement vidéo."); return; }
+async function exportVideo(opts = {}) {
+  if (!P) { toast('Ajoute au moins 2 étapes.'); return null; }
+  if (!window.MediaRecorder) { toast("Ton navigateur ne supporte pas l'enregistrement vidéo."); return null; }
+  let result = null, wake = null;
+  hiddenDuringRec = false;
   pause();
   const btn = $('exportBtn'), box = $('exportOverlay');
   btn.disabled = true;
   const [rw, rh] = ratioParts();
   const short = +S.set.res;
-  const outW = Math.round(rw <= rh ? short : (short * rw) / rh / 2) * 2;
+  const outW = Math.round((rw <= rh ? short : (short * rw) / rh) / 2) * 2;
   const outH = Math.round((rw <= rh ? (short * rh) / rw : short) / 2) * 2;
   const stage = $('stage');
   const cssW = stage.clientWidth;
@@ -461,7 +634,9 @@ async function exportVideo() {
 
   try {
     audio.init();
-    await audio.ctx.resume();
+    await Promise.race([audio.ctx.resume(), new Promise(r => setTimeout(r, 1500))]);
+    try { wake = await Promise.race([navigator.wakeLock.request('screen'), new Promise((_, rj) => setTimeout(rj, 1500))]); } catch (_) { /* optionnel */ }
+    await ensureSprites();
     map.setPixelRatio(clamp(outW / cssW, 1, 8));
     map.resize();
     recCanvas = document.createElement('canvas');
@@ -498,7 +673,7 @@ async function exportVideo() {
     T = 0;
     playing = true;
     audio.setVolume(S.set.volume);
-    await audio.start(0);
+    await Promise.race([audio.start(0), new Promise(r => setTimeout(r, 1500))]);
     lastNow = performance.now();
     requestAnimationFrame(loop);
     await ended;
@@ -510,16 +685,22 @@ async function exportVideo() {
 
     const ext = (recorder.mimeType || mime).includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(recChunks, { type: recorder.mimeType || mime || 'video/webm' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${(S.title || 'voyage').replace(/[^\w\-]+/g, '_')}.${ext}`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    $('exportStatus').textContent = `✅ Vidéo exportée (${outW}×${outH}, ${(blob.size / 1e6).toFixed(1)} Mo, .${ext}).`;
+    if (blob.size < 2000) throw new Error('vidéo vide (enregistrement interrompu)');
+    if (opts.download !== false && !window.RouteReel.noDownload) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(S.title || 'voyage').replace(/[^\w\-]+/g, '_')}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    result = window.RouteReel.lastExport = { blob, ext, w: outW, h: outH, mime: blob.type };
+    $('exportStatus').textContent = `✅ Vidéo exportée (${outW}×${outH}, ${(blob.size / 1e6).toFixed(1)} Mo, .${ext}).` +
+      (hiddenDuringRec ? ' ⚠️ L\'onglet a été masqué pendant l\'export : la vidéo peut saccader. Recommence en gardant l\'onglet visible.' : '');
   } catch (err) {
     console.error(err);
     $('exportStatus').textContent = `❌ Échec de l'export : ${err.message || err}`;
   } finally {
+    if (wake) wake.release().catch(() => {});
     recording = false;
     recCtx = null;
     playing = false;
@@ -530,6 +711,7 @@ async function exportVideo() {
     btn.disabled = false;
     seek(0);
   }
+  return result;
 }
 
 /* ------------------------------------------------------------------ interface */
@@ -556,13 +738,21 @@ function renderStops() {
     const input = document.createElement('input');
     input.type = 'text'; input.value = s.name;
     input.addEventListener('change', () => { s.name = input.value || 'Étape'; commit(false); });
+    input.title = s.country || '';
     row.append(num, input);
+    if (s.photo) {
+      const th = document.createElement('img');
+      th.src = s.photo; th.title = 'Retirer la photo'; th.className = 'thumb';
+      th.addEventListener('click', () => { delete s.photo; photoImgs.delete(s.id); commit(true); });
+      row.append(th);
+    }
     const mk = (txt, title, fn, dis) => {
       const b = document.createElement('button');
       b.textContent = txt; b.title = title; b.disabled = !!dis;
       b.addEventListener('click', fn);
       row.append(b);
     };
+    mk('📷', s.photo ? 'Changer la photo' : 'Ajouter une photo', () => { photoTarget = s; $('photoFile').click(); });
     mk('↑', 'Monter', () => moveStop(i, -1), i === 0);
     mk('↓', 'Descendre', () => moveStop(i, 1), i === n - 1);
     mk('✕', 'Supprimer', () => { S.stops.splice(i, 1); commit(true); });
@@ -618,8 +808,29 @@ function addStop(s) {
   if (S.stops.length === 1) map.jumpTo({ center: [s.lng, s.lat], zoom: 5 });
 }
 
+function shrinkImage(file, max = 720) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', 0.82));
+    };
+    im.onerror = rej;
+    im.src = url;
+  });
+}
+
+let quotaWarned = false;
 function save() {
-  try { localStorage.setItem('routereel:v1', JSON.stringify(S)); } catch (_) { /* quota */ }
+  try { localStorage.setItem('routereel:v1', JSON.stringify(S)); }
+  catch (_) {
+    if (!quotaWarned) { quotaWarned = true; toast('Photos trop lourdes pour la sauvegarde auto : utilise « Sauver le projet ».'); }
+  }
 }
 
 /** Applique une modification : sauvegarde et, si le trajet change, le reconstruit. */
@@ -643,7 +854,7 @@ function syncUI() {
   for (const id of ['ratio', 'camera', 'style', 'unit', 'res', 'music']) $(id).value = s[id];
   for (const id of ['duration', 'size', 'zoom', 'width', 'volume']) $(id).value = s[id];
   for (const id of ['color']) $(id).value = s[id];
-  for (const id of ['globe', 'dashed', 'labels', 'roads', 'preload']) $(id).checked = s[id];
+  for (const id of ['globe', 'dashed', 'labels', 'roads', 'preload', 'highlight', 'model3d']) $(id).checked = s[id];
   outputs();
   renderVehBar();
   renderStops();
@@ -678,6 +889,18 @@ function bind() {
   $('globe').addEventListener('change', () => { S.set.globe = $('globe').checked; fitCache = {}; save(); refreshStyle(); });
   $('color').addEventListener('input', () => { S.set.color = $('color').value; refreshSources(); save(); });
   for (const id of ['dashed', 'labels', 'preload']) $(id).addEventListener('change', () => { S.set[id] = $(id).checked; refreshSources(); save(); });
+  for (const id of ['highlight', 'model3d']) $(id).addEventListener('change', () => { S.set[id] = $(id).checked; lastReached = -2; refreshSources(); applyTime(T); save(); });
+  $('photoFile').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f || !photoTarget) return;
+    try {
+      photoTarget.photo = await shrinkImage(f);
+      photoImgs.delete(photoTarget.id);
+      setPhotoImg(photoTarget);
+      commit(true);
+    } catch (_) { toast('Image illisible.'); }
+    e.target.value = '';
+  });
   $('roads').addEventListener('change', () => { S.set.roads = $('roads').checked; commit(true); });
 
   // musique
@@ -804,6 +1027,11 @@ function boot() {
   } catch (_) { demo(); }
 
   initMap();
+  loadCountries().then(j => {
+    if (!j) return;
+    if (mapReady) map.getSource('countries').setData(j);
+    annotate(); computeRuns(); lastReached = -2; refreshSources(); renderStops(); applyTime(T);
+  });
   bind();
   syncUI();
   audio.setMode(S.set.music);
@@ -812,3 +1040,5 @@ function boot() {
   updateTransport();
 }
 boot();
+
+window.RouteReel = { exportVideo, state: () => S, refresh: () => { annotate(); buildTimeline(); applyTime(T); renderStops(); } };
