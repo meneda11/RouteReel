@@ -11,5 +11,10 @@ const feats = src.features.map(f => {
   const coordinates = g.type === 'Polygon' ? g.coordinates.map(ring) : g.coordinates.map(poly => poly.map(ring));
   return { type: 'Feature', properties: { iso, name: p.NAME_FR || p.NAME }, geometry: { type: g.type, coordinates } };
 });
+// Zones sans code ISO dans Natural Earth : codes « maison » (pas de drapeau Unicode pour XS/XC).
+const FIX = { Somaliland: 'XS', 'Chypre du Nord': 'XC', 'glacier de Siachen': 'IN' };
+feats.forEach(f => { if (!f.properties.iso && FIX[f.properties.name]) f.properties.iso = FIX[f.properties.name]; });
+// Vatican (absent du 50m) : petit polygone non arrondi, placé EN PREMIER pour être trouvé avant l'Italie.
+feats.unshift({ type: 'Feature', properties: { iso: 'VA', name: 'Vatican' }, geometry: { type: 'Polygon', coordinates: [[[12.4457, 41.9004], [12.4586, 41.9004], [12.4586, 41.9075], [12.4457, 41.9075], [12.4457, 41.9004]]] } });
 fs.writeFileSync('data/countries.json', JSON.stringify({ type: 'FeatureCollection', features: feats }));
 console.log(feats.length, 'pays');

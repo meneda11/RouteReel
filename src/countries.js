@@ -10,7 +10,7 @@ export function loadCountries() {
         f._polys = polys.map(p => {
           let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
           for (const [x, y] of p[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-          return { rings: p, box: [x0, y0, x1, y1] };
+          return { rings: p.map(indexRing), box: [x0, y0, x1, y1] };
         });
       });
       data = j;
@@ -22,23 +22,48 @@ export function loadCountries() {
 
 export const countriesData = () => data;
 
-function inRing(x, y, ring) {
+// Anneau indexé par bandes de latitude : on ne teste que les arêtes de la bande du point.
+function indexRing(r) {
+  let y0 = 90, y1 = -90;
+  for (const q of r) { y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+  const B = 48, h = y1 - y0 || 1;
+  const bands = Array.from({ length: B }, () => []);
+  const k = y => Math.min(B - 1, Math.max(0, Math.floor(((y - y0) / h) * B)));
+  for (let i = 0; i < r.length - 1; i++) {
+    const lo = Math.min(r[i][1], r[i + 1][1]), hi = Math.max(r[i][1], r[i + 1][1]);
+    for (let j = k(lo); j <= k(hi); j++) bands[j].push(i);
+  }
+  return { r, y0, h, B, bands };
+}
+
+function inRing(x, y, R) {
+  if (y < R.y0 || y > R.y0 + R.h) return false;
+  const k = Math.min(R.B - 1, Math.floor(((y - R.y0) / R.h) * R.B));
   let c = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+  for (const i of R.bands[k]) {
+    const xi = R.r[i][0], yi = R.r[i][1], xj = R.r[i + 1][0], yj = R.r[i + 1][1];
     if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
   }
   return c;
 }
 
+function inFeature(f, x, y) {
+  for (const p of f._polys) {
+    const b = p.box;
+    if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue;
+    if (inRing(x, y, p.rings[0]) && !p.rings.slice(1).some(h => inRing(x, y, h))) return true;
+  }
+  return false;
+}
+
+let lastF = null; // les points consécutifs d'un trajet sont presque toujours dans le même pays
 function hit(x, y) {
   if (!data) return null;
+  // enclaves (Vatican) : en tête du fichier, testées avant le cache
+  if (data.features[0].properties.iso === 'VA' && inFeature(data.features[0], x, y)) return data.features[0].properties;
+  if (lastF && inFeature(lastF, x, y)) return lastF.properties;
   for (const f of data.features) {
-    for (const p of f._polys) {
-      const b = p.box;
-      if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue;
-      if (inRing(x, y, p.rings[0]) && !p.rings.slice(1).some(h => inRing(x, y, h))) return f.properties;
-    }
+    if (f !== lastF && inFeature(f, x, y)) { lastF = f; return f.properties; }
   }
   return null;
 }

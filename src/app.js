@@ -135,6 +135,10 @@ function initMap() {
   });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  map.once('load', () => {
+    const at = document.querySelector('.maplibregl-ctrl-attrib');
+    if (at) { at.classList.remove('maplibregl-compact-show'); at.removeAttribute('open'); }
+  });
   map.on('style.load', () => { mapReady = false; setupLayers(); });
   map.on('render', composite);
   map.on('styleimagemissing', () => {});
