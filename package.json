@@ -1,0 +1,8 @@
+{
+  "name": "routereel",
+  "version": "0.1.0",
+  "description": "Crée des vidéos animées de tes voyages sur une carte (satellite / globe 3D), avec véhicule, musique et export HD/4K sans filigrane.",
+  "private": true,
+  "scripts": { "start": "npx --yes serve -l 5173 ." },
+  "license": "MIT"
+}

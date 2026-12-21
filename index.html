@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RouteReel — vidéos de voyage animées sur carte</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="panel">
+    <header class="brand">
+      <span class="logo">🌍</span>
+      <div><h1>RouteReel</h1><p>Anime tes voyages sur la carte. Sans filigrane.</p></div>
+    </header>
+
+    <section>
+      <label class="field">Titre
+        <input id="title" type="text" maxlength="60" placeholder="Mon voyage">
+      </label>
+    </section>
+
+    <section>
+      <h2>Véhicule <small>(appliqué à tous les trajets)</small></h2>
+      <div id="vehBar" class="vehbar"></div>
+    </section>
+
+    <section>
+      <h2>Étapes</h2>
+      <div class="searchbox">
+        <input id="search" type="search" placeholder="🔎 Ajouter une ville, un lieu…" autocomplete="off">
+        <ul id="results" class="results" hidden></ul>
+      </div>
+      <div class="row">
+        <button id="addOnMap" class="btn small">📍 Ajouter sur la carte</button>
+        <button id="gpxBtn" class="btn small">⬆ Import GPX</button>
+        <input id="gpxFile" type="file" accept=".gpx" hidden>
+      </div>
+      <div id="stops" class="stops"></div>
+    </section>
+
+    <section>
+      <h2>Animation</h2>
+      <div class="grid2">
+        <label class="field">Format
+          <select id="ratio"><option>9:16</option><option>16:9</option><option>1:1</option><option>4:5</option></select>
+        </label>
+        <label class="field">Caméra
+          <select id="camera"><option value="cinematic">Cinématique</option><option value="follow">Suivi</option><option value="overview">Vue d'ensemble</option></select>
+        </label>
+        <label class="field">Fond de carte
+          <select id="style"><option value="sat">Satellite</option><option value="topo">Relief</option><option value="dark">Sombre</option><option value="light">Clair</option></select>
+        </label>
+        <label class="field">Unité
+          <select id="unit"><option value="km">Kilomètres</option><option value="mi">Miles</option></select>
+        </label>
+      </div>
+      <label class="field">Durée <output id="durOut"></output><input id="duration" type="range" min="6" max="180" step="1"></label>
+      <label class="field">Taille du véhicule <output id="sizeOut"></output><input id="size" type="range" min="0.5" max="3" step="0.1"></label>
+      <label class="field">Zoom rapproché <output id="zoomOut"></output><input id="zoom" type="range" min="3" max="12" step="0.5"></label>
+      <div class="grid2">
+        <label class="field">Couleur du trajet <input id="color" type="color"></label>
+        <label class="field">Épaisseur <output id="widthOut"></output><input id="width" type="range" min="2" max="14" step="1"></label>
+      </div>
+      <label class="check"><input id="globe" type="checkbox"> Globe 3D</label>
+      <label class="check"><input id="dashed" type="checkbox"> Trajet en pointillés</label>
+      <label class="check"><input id="labels" type="checkbox"> Afficher les noms des lieux</label>
+      <label class="check"><input id="roads" type="checkbox"> Suivre les routes (voiture, moto, vélo, marche)</label>
+    </section>
+
+    <section>
+      <h2>Musique</h2>
+      <label class="field">Piste
+        <select id="music"></select>
+      </label>
+      <div class="row">
+        <button id="musicBtn" class="btn small">🎵 Importer ma musique</button>
+        <span id="musicName" class="muted"></span>
+        <input id="musicFile" type="file" accept="audio/*" hidden>
+      </div>
+      <label class="field">Volume <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+    </section>
+
+    <section>
+      <h2>Export</h2>
+      <div class="grid2">
+        <label class="field">Qualité
+          <select id="res"><option value="720">HD 720p</option><option value="1080">Full HD 1080p</option><option value="2160">Ultra 4K</option></select>
+        </label>
+        <label class="check pad"><input id="preload" type="checkbox"> Précharger la carte (plus net)</label>
+      </div>
+      <button id="exportBtn" class="btn primary">⬇ Exporter la vidéo</button>
+      <div id="exportStatus" class="muted"></div>
+      <div class="row">
+        <button id="saveBtn" class="btn small">💾 Sauver le projet</button>
+        <button id="loadBtn" class="btn small">📂 Ouvrir</button>
+        <button id="demoBtn" class="btn small">✨ Démo</button>
+        <input id="loadFile" type="file" accept=".json" hidden>
+      </div>
+    </section>
+  </aside>
+
+  <main class="workspace">
+    <div class="stagewrap" id="stagewrap">
+      <div class="stage" id="stage">
+        <div id="map"></div>
+        <div class="ov ov-top"><div id="ovTitle"></div></div>
+        <div class="ov ov-bottom"><div id="ovLeg"></div><div id="ovDist"></div></div>
+        <div id="exportOverlay" class="exportOverlay" hidden></div>
+      </div>
+    </div>
+    <div class="transport">
+      <button id="playBtn" class="btn round" title="Lecture / pause (espace)">▶</button>
+      <input id="scrub" type="range" min="0" max="1000" value="0">
+      <span id="timeOut" class="time">0:00</span>
+    </div>
+  </main>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js"></script>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
