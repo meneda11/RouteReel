@@ -180,12 +180,49 @@ async function buildPath() {
   const cum = new Float64Array(coords.length);
   for (let k = 1; k < coords.length; k++) cum[k] = cum[k - 1] + haversine(coords[k - 1], coords[k]);
   P = { coords, cum, stopIdx, stopDist: stopIdx.map(i => cum[i]), total: cum[cum.length - 1] };
+  computeRuns();
   fitCache = {};
   buildTimeline();
   refreshSources();
   renderStops();
   applyTime(T);
   ensureSprites();
+}
+
+/** Pays réellement traversés : suite de segments {iso, name, d0, d1} le long du trajet. */
+function computeRuns() {
+  if (!P) return;
+  P.runs = [];
+  if (!countriesData()) return;
+  const step = clamp(P.total / 6000, 1, 10);
+  P.step = step;
+  let cur = null;
+  for (let d = 0; d <= P.total + 1e-6; d += step) {
+    const [lng, lat] = posAt(d);
+    const c = countryAt(lng, lat, false);
+    const iso = c ? c.iso : '';
+    if (cur && cur.iso === iso) cur.d1 = d;
+    else { cur = { iso, name: c ? c.name : '', d0: d, d1: d }; if (iso) P.runs.push(cur); }
+  }
+  P.runs.forEach(r => ensureFlag(r.iso));
+}
+
+let hlKey = null;
+function updateHighlight(d, reached) {
+  if (!mapReady || !map.getLayer('country-fill')) return;
+  const runs = (P && P.runs) || [];
+  const n = d === null ? runs.length : runs.filter(r => r.d0 <= d).length;
+  const key = `${S.set.highlight}|${n}|${reached}|${runs.length}|${S.stops.length}`;
+  if (key === hlKey) return;
+  hlKey = key;
+  const set = new Set();
+  if (S.set.highlight) {
+    runs.slice(0, n).forEach(r => set.add(r.iso));
+    S.stops.forEach((st, i) => { if (st.iso && (reached === null || i <= reached)) set.add(st.iso); });
+  }
+  const f = ['in', ['get', 'iso'], ['literal', [...set]]];
+  map.setFilter('country-fill', f);
+  map.setFilter('country-line', f);
 }
 
 function shownStops() {
@@ -308,6 +345,7 @@ function applyTime(t) {
   const progressive = recording || t > 0.01;
   const key = progressive ? reached : -1;
   if (key !== lastReached) { lastReached = key; updateStopsSource(progressive ? reached : null); }
+  updateHighlight(progressive ? d : null, progressive ? reached : null);
 
   // caméra
   const near = S_.zoom;
@@ -337,7 +375,8 @@ function applyTime(t) {
     ? (e.stop === S.stops.length - 1 ? `🏁 ${from}` : `📍 ${from}`)
     : `${from}  →  ${S.stops[e.b].name}`;
   const here = e.kind === 'pause' ? S.stops[e.stop] : null;
-  ov.country = here && here.country ? { iso: here.iso, name: here.country } : null;
+  const run = (P.runs || []).filter(r => r.d0 <= d + 1e-6 && d <= r.d1 + (P.step || 5)).pop();
+  ov.country = run ? { iso: run.iso, name: run.name } : here && here.country ? { iso: here.iso, name: here.country } : null;
   const cEl = $('ovCountry');
   cEl.hidden = !ov.country;
   if (ov.country) {
@@ -368,6 +407,7 @@ function refreshSources() {
   if (!mapReady) return;
   map.getSource('route-full').setData(P ? { type: 'Feature', geometry: { type: 'LineString', coordinates: P.coords } } : { type: 'FeatureCollection', features: [] });
   lastReached = -2;
+  hlKey = null;
   updateStopsSource(null);
   if (map.getLayer('route-trail')) {
     for (const id of ['route-trail', 'route-trail-glow', 'country-fill']) map.setPaintProperty(id, id === 'country-fill' ? 'fill-color' : 'line-color', S.set.color);
@@ -392,9 +432,6 @@ function updateStopsSource(reached) {
     };
   });
   map.getSource('stops').setData({ type: 'FeatureCollection', features });
-  const isos = S.set.highlight ? [...new Set(S.stops.filter((s, i) => s.iso && (reached === null || i <= reached)).map(s => s.iso))] : [];
-  const f = ['in', ['get', 'iso'], ['literal', isos]];
-  if (map.getLayer('country-fill')) { map.setFilter('country-fill', f); map.setFilter('country-line', f); }
 }
 
 async function ensureFlag(iso) {
@@ -989,7 +1026,7 @@ function boot() {
   loadCountries().then(j => {
     if (!j) return;
     if (mapReady) map.getSource('countries').setData(j);
-    annotate(); lastReached = -2; refreshSources(); renderStops(); applyTime(T);
+    annotate(); computeRuns(); lastReached = -2; refreshSources(); renderStops(); applyTime(T);
   });
   bind();
   syncUI();

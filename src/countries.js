@@ -44,11 +44,11 @@ function hit(x, y) {
 }
 
 /** Pays contenant le point (avec petit repli pour les villes côtières). */
-export function countryAt(lng, lat) {
+export function countryAt(lng, lat, fallback = true) {
   while (lng > 180) lng -= 360;
   while (lng < -180) lng += 360;
   let c = hit(lng, lat);
-  if (c) return c;
+  if (c || !fallback) return c;
   for (const d of [0.1, 0.25, 0.5]) {
     for (let a = 0; a < 8; a++) {
       c = hit(lng + d * Math.cos((a * Math.PI) / 4), lat + d * Math.sin((a * Math.PI) / 4));
