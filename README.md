@@ -10,6 +10,9 @@ Inspiré des apps de type « MapAnim », mais gratuit, ouvert et sans abonnement
 - 11 véhicules (avion, voiture, moto, camping-car, train, bateau, vélo, marche, hélico, fusée…), **un véhicule différent par trajet**
 - Trajets en **grand cercle** (avion/bateau/train) ou **routes réelles** (OSRM : voiture, vélo, marche)
 - Caméra cinématique (zoom avant/arrière automatique), suivi, ou vue d'ensemble
+- **Véhicules 3D** (modèles générés avec three.js, pré-rendus sur 48 caps : ils tournent dans le sens du trajet)
+- **Pays surlignés + drapeaux** au fur et à mesure du voyage (frontières Natural Earth, domaine public), nom du pays à chaque arrivée
+- **Photos aux étapes** : carte « polaroïd » animée pendant la pause (bouton 📷 sur chaque étape)
 - Fonds : Satellite, Relief, Sombre, Clair + **globe 3D**
 - Musique : 3 ambiances générées (libres de droits) ou **ton propre fichier audio**
 - Formats 9:16, 16:9, 1:1, 4:5 — durée, taille du véhicule, couleur/épaisseur du trajet, km/miles
@@ -38,12 +41,14 @@ styles.css
 src/app.js      état, carte, animation, export
 src/geo.js      distances, grand cercle, routage, GPX, géocodage
 src/audio.js    musique (fichier + synthé intégré)
+src/countries.js pays (détection, drapeaux)
+src/models3d.js  véhicules 3D → sprites
+data/countries.json  frontières (tools/build-countries.mjs)
 ```
 
 ## Idées pour la suite
 
-- Surbrillance des pays traversés (GeoJSON)
-- Photos aux étapes, drapeaux, modèles 3D (glTF)
+- Modèles 3D glTF détaillés à la place des modèles procéduraux
 - Export côté serveur (ffmpeg) pour du 4K parfaitement fluide
 - Mode PWA / application mobile
 

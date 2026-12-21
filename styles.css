@@ -73,3 +73,13 @@ h2 small { text-transform: none; letter-spacing: 0; color: var(--muted); font-we
   .workspace { order: -1; height: 62vh; }
   .panel { border-right: 0; }
 }
+
+.stop .thumb { width: 26px; height: 26px; border-radius: 6px; object-fit: cover; cursor: pointer; flex: none; border: 1px solid var(--line); }
+#ovCountry { display: flex; align-items: center; gap: 2cqw; font-size: 4.6cqw; font-weight: 700; margin-bottom: 1.5cqw; }
+#ovCountry[hidden] { display: none; }
+#ovCountry img { height: 5cqw; }
+.photo { position: absolute; z-index: 3; left: 50%; top: 45%; width: 62cqw; padding: 3cqw 3cqw 9cqw; background: #fff; border-radius: 2cqw;
+  box-shadow: 0 3cqw 8cqw #0008; opacity: var(--a, 0); transform: translate(-50%, -50%) rotate(-3deg) scale(var(--s, 1)); pointer-events: none; }
+.photo[hidden] { display: none; }
+.photo img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.photo span { position: absolute; left: 0; right: 0; bottom: 2.5cqw; text-align: center; color: #222; font-weight: 700; font-size: 4.5cqw; }

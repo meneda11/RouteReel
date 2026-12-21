@@ -36,6 +36,7 @@
         <button id="addOnMap" class="btn small">📍 Ajouter sur la carte</button>
         <button id="gpxBtn" class="btn small">⬆ Import GPX</button>
         <input id="gpxFile" type="file" accept=".gpx" hidden>
+        <input id="photoFile" type="file" accept="image/*" hidden>
       </div>
       <div id="stops" class="stops"></div>
     </section>
@@ -64,6 +65,8 @@
         <label class="field">Épaisseur <output id="widthOut"></output><input id="width" type="range" min="2" max="14" step="1"></label>
       </div>
       <label class="check"><input id="globe" type="checkbox"> Globe 3D</label>
+      <label class="check"><input id="model3d" type="checkbox"> Véhicules en 3D</label>
+      <label class="check"><input id="highlight" type="checkbox"> Surligner les pays visités + drapeaux</label>
       <label class="check"><input id="dashed" type="checkbox"> Trajet en pointillés</label>
       <label class="check"><input id="labels" type="checkbox"> Afficher les noms des lieux</label>
       <label class="check"><input id="roads" type="checkbox"> Suivre les routes (voiture, moto, vélo, marche)</label>
@@ -106,7 +109,8 @@
       <div class="stage" id="stage">
         <div id="map"></div>
         <div class="ov ov-top"><div id="ovTitle"></div></div>
-        <div class="ov ov-bottom"><div id="ovLeg"></div><div id="ovDist"></div></div>
+        <div id="ovPhoto" class="photo" hidden><img alt=""><span></span></div>
+        <div class="ov ov-bottom"><div id="ovCountry" hidden><img alt=""><span></span></div><div id="ovLeg"></div><div id="ovDist"></div></div>
         <div id="exportOverlay" class="exportOverlay" hidden></div>
       </div>
     </div>
