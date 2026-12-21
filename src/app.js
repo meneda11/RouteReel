@@ -645,14 +645,14 @@ async function exportVideo(opts = {}) {
     const ext = (recorder.mimeType || mime).includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(recChunks, { type: recorder.mimeType || mime || 'video/webm' });
     if (blob.size < 2000) throw new Error('vidéo vide (enregistrement interrompu)');
-    if (opts.download !== false) {
+    if (opts.download !== false && !window.RouteReel.noDownload) {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `${(S.title || 'voyage').replace(/[^\w\-]+/g, '_')}.${ext}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     }
-    result = { blob, ext, w: outW, h: outH, mime: blob.type };
+    result = window.RouteReel.lastExport = { blob, ext, w: outW, h: outH, mime: blob.type };
     $('exportStatus').textContent = `✅ Vidéo exportée (${outW}×${outH}, ${(blob.size / 1e6).toFixed(1)} Mo, .${ext}).` +
       (hiddenDuringRec ? ' ⚠️ L\'onglet a été masqué pendant l\'export : la vidéo peut saccader. Recommence en gardant l\'onglet visible.' : '');
   } catch (err) {
